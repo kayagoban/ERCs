@@ -40,13 +40,16 @@ interface IRotatingWallet {
     ///         with signer().
     event SignerIsChanged();
 
-    /// @notice Announced when the cargo's external call fails. The
-    ///         rotation STILL STANDS (see transact); this event is the
-    ///         on-chain record that the spend named by `to` did not
-    ///         deliver. A conformant wallet's own software MUST convey
-    ///         the same fact to the originating caller; this event is
-    ///         the chain's copy of the truth for monitors and indexers.
-    event TransactionFailed(address to);
+    /// @notice Announced after the cargo's external call, with its
+    ///         verdict: true if the spend delivered, false if the call
+    ///         failed. The rotation STILL STANDS either way (see
+    ///         transact); this event is the on-chain record of the
+    ///         cargo's fate. A conformant wallet's own software MUST
+    ///         convey the same fact to the originating caller; this
+    ///         event is the chain's copy of the truth for monitors and
+    ///         indexers. Every transact that reaches the cargo call emits
+    ///         exactly one TransactionIsSuccess.
+    event TransactionIsSuccess(bool success);
 
     /// @notice The signer authorized to use the wallet right now.
     function signer() external view returns (address);
@@ -66,7 +69,7 @@ interface IRotatingWallet {
     ///             less than the stipend);
     ///         (4) the cargo call (to, value, data) executes under a
     ///             capped gas budget (see the epilogue-reserve clause);
-    ///         (5) if the cargo failed, emit TransactionFailed(to).
+    ///         (5) emit TransactionIsSuccess(cargo call's success).
     ///         NOTHING after step (2) can revert the demotion: a
     ///         reentrant call from the callee meets the new signer, a
     ///         hostile callee cannot starve the announcement, and a
@@ -91,8 +94,8 @@ A plugin or front-end integrates with the wallet through six facts: the signer g
 
 - **Read state.** `signer()` MUST return the key authorized right now; `hdPathIndex()` MUST return the count of rotations, starting at 0. Both are contract state, and both change only on a rotation.
 - **Watch the rotation.** `transact` MUST emit `SignerIsChanged()` on every key change, with no arguments. Its signature is identical in every implementation, so a plugin's filter is written once: a log of `SignerIsChanged()` means "the key changed; call `signer()` for the new one".
-- **Send.** `transact` MUST revert if `msg.sender != signer()`, and MUST revert if `nextSigner == signer()` (self-succession). It MUST set `signer` to `nextSigner` and increment `hdPathIndex` before the external call executes, so a reentrant call from the callee sees the new signer, not the old one. The demotion MUST be unconditional: once the checks pass, no later step of `transact` — stipend delivery, the cargo call, the failure announcement — may abort, revert, or unwind the rotation. A failed cargo MUST emit `TransactionFailed(to)` and MUST leave the cargo's `value` in the wallet.
-- **Derive the next key.** `nextSigner` SHOULD be freshly derived by the holder's device (e.g. HD path `m/44'/60'/235711'/0'/n` where `n = hdPathIndex`). The contract MUST NOT verify the derivation; authentication is by `msg.sender` alone.
+- **Send.** `transact` MUST revert if `msg.sender != signer()`, and MUST revert if `nextSigner == signer()` (self-succession). It MUST set `signer` to `nextSigner` and increment `hdPathIndex` before the external call executes, so a reentrant call from the callee sees the new signer, not the old one. The demotion MUST be unconditional: once the checks pass, no later step of `transact` — stipend delivery, the cargo call, the outcome announcement — may abort, revert, or unwind the rotation. A failed cargo MUST emit `TransactionIsSuccess(false)` and MUST leave the cargo's `value` in the wallet; a successful cargo MUST emit `TransactionIsSuccess(true)`.
+- **Derive the next key.** `nextSigner` MUST be freshly derived by the holder's device (e.g. HD path `m/44'/60'/235711'/0'/n` where `n = hdPathIndex`). The contract MUST NOT verify the derivation; authentication is by `msg.sender` alone.
 - **Exit.** `scrape` MUST transfer the wallet's entire ETH balance to `to`.
 - **Stipend.** `stipend()` is the ether handed to each next signer; `setStipend` changes it. See below.
 
@@ -103,13 +106,13 @@ The stipend exists to prevent the rotation from reaching an unfunded state: with
 - MUST deliver the stipend to `nextSigner` BEFORE the cargo call executes. The successor is funded no matter what the callee does; the wallet never reaches an unfunded state through a spend.
 - MAY deliver less than the full stipend if the wallet's balance is insufficient (delivering the whole balance is the conformant minimum).
 - SHOULD keep the remaining balance in the wallet. The stipend is working fuel for the current signer, not a distribution: draining the treasury into each successor key would fragment funds across an ever-growing set of keys.
-- A conformant wallet's own software MAY observe `TransactionFailed` events whose proximate cause is wallet balance (cargo `value` plus stipend exceeding the balance at rotation) and MAY suggest to the holder that `setStipend` be increased. The standard requires no diagnostic. Cargo starvation is deliberate design: the money to complete a failed spend is now held by the spend's new owner.
+- A conformant wallet's own software MAY observe `TransactionIsSuccess(false)` events whose proximate cause is wallet balance (cargo `value` plus stipend exceeding the balance at rotation) and MAY suggest to the holder that `setStipend` be increased. The standard requires no diagnostic. Cargo starvation is deliberate design: the money to complete a failed spend is now held by the spend's new owner.
 
 ### The epilogue gas reserve
 
-Because nothing after the demotion may revert the demotion, the announcement (`TransactionFailed`) must be affordable no matter what the callee does. A bare external call forwards all remaining gas, and the 63/64 rule (EIP-150) would leave only 1/64 of the original budget for the aftermath — starvation-dependent, not a rule. Therefore:
+Because nothing after the demotion may revert the demotion, the announcement (one `TransactionIsSuccess(bool)` event) must be affordable no matter what the callee does. A bare external call forwards all remaining gas, and the 63/64 rule (EIP-150) would leave only 1/64 of the original budget for the aftermath — starvation-dependent, not a rule. Therefore:
 
-- `transact` MUST pass the cargo an explicit gas budget: the frame's remaining gas minus a reserve, and the reserve MUST be no less than four times the gas cost of the epilogue's mandated operations under the chain's current schedule. (The mandated epilogue is one `LOG3` event — `TransactionFailed(address)`: 375 base + 2×375 topics + 8×32 data bytes = 1,251 gas at the time of writing; 4× yields 5,002, rounded to 5,000 in the reference implementation. The multiplier is headroom against a future schedule change repricing log operations; the four-tuple "one LOG3, four-times headroom" is the standard's rule, not any year's number.)
+- `transact` MUST pass the cargo an explicit gas budget: the frame's remaining gas minus a reserve, and the reserve MUST be no less than one and a half times the gas cost of the epilogue's mandated operations under the chain's current schedule. (The mandated epilogue is one `LOG2` event — `TransactionIsSuccess(bool)`: 375 base + 375 for one topic + 8×32 data bytes = 1,006 gas at the time of writing; 1.5× yields 1,509, rounded to 1,510 in the reference implementation. The multiplier is headroom against a future schedule change repricing log operations; the pair "one LOG2, half-again headroom" is the standard's rule, not any year's number.)
 - The reserve is DENIED TO THE CALLEE, never burned by the wallet: EIP-150's cap on forwarded gas can only enlarge the effective reserve beyond the constant, never shrink it below. Even a callee that burns every forwarded unit cannot starve the announcement, on any chain.
 - `transact` MUST degrade to a zero cargo budget rather than revert if the frame arrives with less gas than the reserve (guarded subtraction; a starved outer call must fail forward, not panic).
 
@@ -125,7 +128,7 @@ Because nothing after the demotion may revert the demotion, the announcement (`T
 
 This is the first standard for rotation-mandated wallets; there is no prior standard whose behavior it breaks.
 
-Its breakage surface is the *application layer's habits*, and it is bounded. Before this ERC, a dapp could treat `receipt.status` as proof its payment landed — for every wallet, always. Under rotation-first semantics a green receipt records that the ROTATION succeeded; the cargo's fate is announced by `TransactionFailed`. A dapp that never learns of this ERC experiences only silence where a success toast once fired — never a false success — and its chain-state reads (balances, orders) self-correct on the next sync. The migration burden on dapps is deliberately zero: conformant wallet SOFTWARE (the extension or front-end that mediates `transact`) owns the duty of reporting cargo failure to the originating caller in the caller's existing channels. A legacy dapp behind a conformant translator sees the world through unchanged eyes. A dapp integrating DIRECTLY with the contract (no mediator) SHOULD read the `TransactionFailed` event from the receipt it already fetches.
+Its breakage surface is the *application layer's habits*, and it is bounded. Before this ERC, a dapp could treat `receipt.status` as proof its payment landed — for every wallet, always. Under rotation-first semantics a green receipt records that the ROTATION succeeded; the cargo's fate is announced by `TransactionIsSuccess(bool)` (emitted once per transact, true on delivery, false on failure). A dapp that never learns of this ERC experiences only silence where a success toast once fired — never a false success — and its chain-state reads (balances, orders) self-correct on the next sync. The migration burden on dapps is deliberately zero: conformant wallet SOFTWARE (the extension or front-end that mediates `transact`) owns the duty of reporting cargo failure to the originating caller in the caller's existing channels. A legacy dapp behind a conformant translator sees the world through unchanged eyes. A dapp integrating DIRECTLY with the contract (no mediator) SHOULD read the `TransactionIsSuccess(bool)` event from the receipt it already fetches.
 
 ## Reference Implementation
 
@@ -137,9 +140,9 @@ The same repository provides `SuccessionWallet.sol`, which composes this ERC wit
 
 **Mortality, not hardness.** This scheme does not resist key recovery; it expires the recovered key's usefulness. The threat it exists for is not only the quantum computer. A mathematical advance that recovers secp256k1 keys is a recovery means of the same kind, and the rotation answers it the same way. Long-lived secret keys are replaced by a queue of short-lived ones. An adversary who recovers a spent key finds the wallet has moved to its successor. Recovery of the phrase or root material backing the whole key queue remains fatal, as with any HD wallet.
 
-**Succession correctness.** Demotion of the previous key MUST precede the external call, and MUST survive every outcome of it: the demotion is the transaction's purpose, the spend is its cargo. A wallet that pays first and rotates later can be re-entered by the still-authorized key during the call; a wallet whose demotion can be unwound by a failing cargo grants the callee authority over the wallet's constitution. Re-entry after a correct demotion is not an attack surface: the re-entrant party IS the newly authorized key (holder-derived), so a second rotation it performs is a legal succession. Stipend delivery executes holder-supplied code mid-`transact`; every state visible mid-flight is a legal state of the succession.
+**Succession correctness.** Demotion of the previous key MUST precede the external call, and MUST survive every outcome of it: the demotion is the transaction's purpose, the spend is its cargo. A wallet that pays first and rotates later can be re-entered by the still-authorized key during the call; a wallet whose demotion can be unwound by a failing cargo grants the callee authority over the wallet's constitution. Stipend delivery executes holder-supplied code mid-`transact`; every state visible mid-flight is a legal state of the succession.
 
-**The receipt-status asymmetry.** Because a failed cargo does not revert the transaction, `receipt.status` no longer implies the spend delivered. A dapp that reports success from the status bit alone will under-report (show nothing where a success toast was earned) — it will not mis-report. Wallet software that mediates the wallet MUST convey cargo failure to the originating caller; the `TransactionFailed` event is the chain's copy of the truth for monitors and indexers. Integration guides SHOULD state: for this wallet class, `receipt.status` is necessary but not sufficient evidence of delivery.
+**The receipt-status asymmetry.** Because a failed cargo does not revert the transaction, `receipt.status` no longer implies the spend delivered. A dapp that reports success from the status bit alone will under-report (show nothing where a success toast was earned) — it will not mis-report. The cargo's verdict is read from `TransactionIsSuccess(bool)`: every `transact` that reaches the cargo call emits exactly one such event, so `true` is positive proof of delivery and `false` is proof it did not deliver. Wallet software that mediates the wallet MUST convey cargo failure to the originating caller; the `TransactionIsSuccess` event is the chain's copy of the truth for monitors and indexers. Integration guides SHOULD state: for this wallet class, the `TransactionIsSuccess` event is the  verdict of execution.
 
 **ERC-20 and other tokens.** `scrape` moves ETH only; token drainage, if offered, is an implementation extension.
 
