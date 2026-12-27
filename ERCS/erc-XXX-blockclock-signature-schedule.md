@@ -209,16 +209,37 @@ which apply unchanged):
 
 A conforming wallet needs, at signing time, the sibling path from window
 *leafNode* up to its mountain summit — partial-tree state the chain does
-not store. Reference implementation approach (forge-pinned bit-for-bit
-against the reference MMR library at 11 tree widths): recompute ONLY the
-mountain containing the signing leaf from the schedule record, walking
-down from the stored peak, emitting siblings in the reference library's
-order; verify the recomputed summit equals the stored peak before use.
-Cost: ~40 hash rounds (~5 ms in browser JS) versus ~80 s for a whole-tree
-re-fold at 657k leaves. Alternative approaches considered and rejected:
-eth_call computeRoot re-folding (an oracle dependence at signing time) and
-full hash-array persistence (~40 MB per year-horizon wallet).
+not store. The accepted approach recomputes only the mountain containing
+the signing leaf from the schedule record, walking down from the stored
+peak, emitting siblings in the reference library's order; verify the
+recomputed summit equals the stored peak before use. Reference
+implementation: forge-pinned bit-for-bit against the reference MMR
+library at 11 tree widths; ~40 hash rounds (~5 ms in browser JS) versus
+~80 s for a whole-tree re-fold at 657k leaves. Alternative approaches
+considered and rejected: eth_call computeRoot re-folding (an oracle
+dependence at signing time) and full hash-array persistence (~40 MB per
+year-horizon wallet).
 
+The cost is a property of the naive recompute, not of the scheme; the
+reference implementation reaches a sign under one second at four-year
+width (2^21 leaves) with three techniques, none of which changes the
+blob or the verification path:
+
+- **Stored sub-summits.** The tree is mined in fixed power-of-two parts
+  (2,048 leaves), and the artifact keeps each part's summit hash. At sign
+  time the sibling sub-summits are read, not re-folded; only the one part
+  that holds the signing leaf is hashed, and the sibling path above it is
+  assembled from the stored summits. Stored sub-summit counts grow with
+  the tree; the hashing at sign time does not.
+- **Parallel fold of the leaf's part.** The leaf's own part is split into
+  aligned slices and folded across workers, then stitched up arithmetically
+  (`stitchSiblings`); the stitched path is sealed against the stored peak.
+- **Arithmetic parent maps.** The reference MMR library's parent-of-node
+  walk is arithmetic (a height test per level), not a position scan, so the
+  seal costs one step per level regardless of the leaf's ordinal.
+
+Measured in the reference implementation at 2^21 leaves: 620 ms click to
+signed, of which the proof is 450 ms.
 ### The verification window (dapp guidance)
 
 A returned blob is verifiable while `windowOf(blob.height) ==
@@ -314,5 +335,3 @@ A reference implementation accompanies this ERC in the companion repository ([gi
 ## Copyright
 
 Copyright and related rights waived via [CC0](../LICENSE.md).
-
-
