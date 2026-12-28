@@ -25,15 +25,6 @@ Verification is performed against chain state and chain height.
 
 This ERC governs signatures only. Authorization to move funds is out of scope; the scheme composes with any wallet.  The composed reference implementation demonstrates the strongest composition: where message signing keys are a different set of disposable keys than the also-disposable transaction signing keys.
 
-## Rationale
-
-- **The block clock.** Block heights are monotonically increasing and require no transaction to advance. Anchoring validity windows to heights means no trusted timestamps. The verifier names the height in its challenge and bears the timing judgment; the contract judges only membership.
-- **The ceiling is part of the schema.** Nothing in the schedule constrains how far ahead of the current block a verifier's challenge may name. A dishonest verifier can name a height far in the future, collect a signature over the digest binding that height, and wait: the signature is gathered today and verifies when the chain reaches the named window. The named height is therefore judged against `maxHeightAhead` at verification, and the parameter's value belongs to the wallet. There is a single value; changing it is one state update whose effect is read at verification time, so a blob presented after the update is judged by the new value.
-- **Height inside the digest.** The signed digest binds the named height, so a blob from block N is not verifiable at a height other than N, independent of window arithmetic.
-- **MMR rather than a static Merkle tree.** A Merkle Mountain Range allows appending future keys to an existing commitment without rebuilding it. Because appending happens off-chain against the canonical construction and installs via a single storage write, verification cost grows logarithmically with schedule size.
-- **The signature carries its proof.** Verification requires no indexer, no event scan, and no off-chain state: the blob names the height, the key, and the proof, and the contract already holds the root. Third parties verify with one `view` call.
-- **Why the construction itself is standardized.** `serialRoot` commits to a schedule. If two implementations built the same schedule differently, they would end up with different roots for the same keys, and a proof generated against one root could never verify against the other's commitment. The roots themselves must be built the same way for signatures to be portable from one implementation to another.
-
 ## Specification
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in RFC 2119 and RFC 8174.
@@ -383,6 +374,16 @@ windowOf(block.number)` and the ceiling holds. Dapps SHOULD verify
 immediately after receipt; a "verify later" flow SHOULD present the
 blob's mortality rather than retry a dead blob.
 
+## Rationale
+
+- **The block clock.** Block heights are monotonically increasing and require no transaction to advance. Anchoring validity windows to heights means no trusted timestamps. The verifier names the height in its challenge and bears the timing judgment; the contract judges only membership.
+- **The ceiling is part of the schema.** Nothing in the schedule constrains how far ahead of the current block a verifier's challenge may name. A dishonest verifier can name a height far in the future, collect a signature over the digest binding that height, and wait: the signature is gathered today and verifies when the chain reaches the named window. The named height is therefore judged against `maxHeightAhead` at verification, and the parameter's value belongs to the wallet. There is a single value; changing it is one state update whose effect is read at verification time, so a blob presented after the update is judged by the new value.
+- **Height inside the digest.** The signed digest binds the named height, so a blob from block N is not verifiable at a height other than N, independent of window arithmetic.
+- **MMR rather than a static Merkle tree.** A Merkle Mountain Range allows appending future keys to an existing commitment without rebuilding it. Because appending happens off-chain against the canonical construction and installs via a single storage write, verification cost grows logarithmically with schedule size.
+- **The signature carries its proof.** Verification requires no indexer, no event scan, and no off-chain state: the blob names the height, the key, and the proof, and the contract already holds the root. Third parties verify with one `view` call.
+- **The MMR is efficient where it counts.** A proof is a sibling path up one mountain, not a walk over the schedule; the record a wallet keeps is the stem extended key, the width, the peaks and the deployed height, not a list of keys; signing needs one partial fold of the mountain that holds the window's leaf, not a rebuild of the tree. The schedule can be extended by appending leaves against the canonical construction, and each extension costs one storage write.
+- **Why the construction itself is standardized.** `serialRoot` commits to a schedule. If two implementations built the same schedule differently, they would end up with different roots for the same keys, and a proof generated against one root could never verify against the other's commitment. The roots themselves must be built the same way for signatures to be portable from one implementation to another.
+
 ## Backwards Compatibility
 
 No backward compatibility issues found. Verifiers interact with the account as with any contract; the signature blob is supplied through the application layer, not through transaction semantics.
@@ -448,6 +449,14 @@ the device is given the derivation path, the height, the message and the
 digest, recomputes `keccak256(abi.encode("SerialSigner", height, message))`
 before signing, and refuses any digest that does not match. The host does
 everything else: the window arithmetic, the proof, the digest and the blob.
+
+## Test Cases
+
+The reference implementation's suite is at [github.com/kayagoban/succession-contracts](https://github.com/kayagoban/succession-contracts) (`test/`, run with `forge test`), and covers the clauses of this specification:
+
+- `SerialSignerFuzz.t.sol` — property-based tests of the proof algebra: an honest-blob round-trip over randomized trees, a mutate-one-field-must-reject sweep across every blob field, window-boundary arithmetic, and ceiling-boundary checks (equality admits, +1 rejects, zero ceiling admits the current block only).
+- The window and digest twins (`windowOf`, `serialDigest`) are pinned byte-for-byte against the contract from the JavaScript side by the library's tests: [github.com/kayagoban/succession-library-js](https://github.com/kayagoban/succession-library-js) (`test/`).
+- The MMR dialect is pinned against the Solidity library by forge-exported test vectors at eleven tree widths: [github.com/kayagoban/mmr-js](https://github.com/kayagoban/mmr-js) (`test/`).
 
 ## Security Considerations
 
