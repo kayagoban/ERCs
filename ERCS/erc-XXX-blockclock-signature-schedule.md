@@ -395,6 +395,14 @@ A reference implementation accompanies this ERC in the companion repository ([gi
 - `SerialRootBuilder.sol` is the canonical root construction as a `pure` function.
 - `SuccessionWallet.sol` composes this ERC with [the companion wallet ERC](./erc-XXX-rotation-mandated-wallet.md) (the rotation-mandated wallet) at one address. The composed implementation demonstrates that message-signing authority and spending authority are independent compartments; neither specification requires the other.
 
+To try the scheme end to end, a browser extension is the reference client:
+[github.com/kayagoban/succession-plugin](https://github.com/kayagoban/succession-plugin)
+(Chrome/Firefox, MV3). It deploys a wallet, mines a schedule, and signs
+messages through this ERC's pipeline, over the protocol core in
+[succession-library-js](https://github.com/kayagoban/succession-library-js).
+It runs on Sepolia; load it unpacked from `dist/` after `npm install` and
+`npm run build` (see its README).
+
 The Merkle Mountain Range dialect this ERC fixes is
 [wanseob/solidity-mmr](https://github.com/wanseob/solidity-mmr)'s, with
 keccak256. [mmr-js](https://github.com/kayagoban/mmr-js) is a bit-for-bit
