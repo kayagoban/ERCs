@@ -17,7 +17,7 @@ This ERC specifies a signature-verification scheme for contract accounts — wal
 
 ## Motivation
 
-Post-quantum signature schemes (see [ERC-8499](./erc-8499.md)) exist, but are expensive in gas terms: an EVM-optimized hash-based verification such as SPHINCS- (nicocsgy, ethresear.ch, June 2026) costs on the order of 127,000 gas per signature, against 3,000 gas for the `ecrecover` precompile.  The strategy here is to create messages whose signature is valid only during a specified window of blocks.
+Message signatures do not expire. A signature over a login or an attestation remains valid for as long as its key is trusted; nothing in the verification path ties it to the time it was made. The strategy here is to create messages whose signature is valid only during a specified window of blocks.
 
 This ERC specifies message keys that expire by construction, so the set of signatures that remain verifiable is bounded by chain height rather than by user action. It is intended for logins, permits, attestations, and other message-signing flows over existing dapp infrastructure.
 
