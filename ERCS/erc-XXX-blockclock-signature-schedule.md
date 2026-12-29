@@ -8,39 +8,34 @@ status: Draft
 type: Standards Track
 category: ERC
 created: 2026-12-18
-requires: 1271
 ---
 
 ## Abstract
 
-This ERC specifies a signature-verification scheme for contract accounts — wallets — in which message keys expire by block height. At deployment, one Merkle root is inscribed committing to the leaf hash of every message key the account will use: leaf *i* is the key whose signatures are valid during window *i*, where window *i* covers a fixed interval of block heights. The wallet holds the keys and answers a signing request for a given height: it derives the window from that height, signs with the key committed to the window's leaf, and returns the blob a verifier checks. A verifier checks four facts: that the named height is in the current window; that it lies within the account's ceiling; that ECDSA recovers the claimed key from a digest binding that height; and that the key is the leaf for the window the blob names (not merely a leaf of the tree), via a Merkle inclusion proof. The scheme fixes the digest construction, the window arithmetic, the ceiling, and the proof algebra.
+This ERC lets a contract-account wallet sign messages with keys that expire by block height. At deployment the wallet creates a schedule of message keys that will be valid only during particular windows of block heights.  When validated inside this window, messages are valid — but before or after the window, invalid.  Dapps that request signed messages or structured data may request a window that suits them, by means of a stated height.  This request must however be under a ceiling - a number of blocks away from the current block, settable by the implementing wallet.  This ceiling guarantees that the signature will not be out in the world for too long before being rendered inert.
 
 ## Motivation
 
 The cryptography the world runs on faces possible attacks at the
 mathematical layer: a quantum computer executing Shor's algorithm would
 recover today's elliptic-curve keys, and an AI-driven advance against the
-same mathematics is the same event arriving by another road. Either way the key that signed
-yesterday can be turned into the key that signs tomorrow. That is the
-attack this ERC exists to answer.
+same mathematics is the same event arriving by another road. 
 
-Message signatures do not expire. A signature over a login or an attestation remains valid for as long as its key is trusted; nothing in the verification path ties it to the time it was made. The strategy here is to create messages whose signature is valid only during a specified window of blocks.
+We respond with two strategies: first, to create messages whose signature is valid only during a specified window of blocks.  Second, the proposal completely divorces message signing keys from transaction signing keys.
 
-This ERC specifies message keys that expire by construction, so the set of signatures that remain verifiable is bounded by chain height rather than by user action. It is intended for logins, permits, attestations, and other message-signing flows over existing dapp infrastructure.
-
-Verification is performed against chain state and chain height.
-
-This ERC governs signatures only. Authorization to move funds is out of scope; the scheme composes with any wallet.  The composed reference implementation demonstrates the strongest composition: where message signing keys are a different set of disposable keys than the also-disposable transaction signing keys.
 
 ## Specification
 
 The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "SHOULD NOT", "RECOMMENDED", "NOT RECOMMENDED", "MAY", and "OPTIONAL" in this document are to be interpreted as described in RFC 2119 and RFC 8174.
 
+### In brief
+This ERC specifies a signature-verification scheme for contract accounts — wallets — in which message keys expire by block height. At deployment, one Merkle root is inscribed committing to the leaf hash of every message key the wallet will use: leaf *i* is the key whose signatures are valid during window *i*, where window *i* covers a fixed interval of block heights. The wallet holds the keys and answers a signing request for a given height: it derives the window from that height, signs with the key committed to the window's leaf, and returns the blob a verifier checks. A verifier checks four facts: that the named height is in the current window; that it lies within the wallet's ceiling; that ECDSA recovers the claimed key from a digest binding that height; and that the key is the leaf for the window the blob names (not merely a leaf of the tree), via a Merkle inclusion proof. The scheme fixes the digest construction, the window arithmetic, the ceiling, and the proof algebra.
+
 ### Terms
 
-A **schedule** is one account's fixed set of message keys and the rules
-that give each of them a lifetime. The account is a contract account — a
-**wallet** — that holds the schedule's keys and answers signing requests
+A **schedule** is one wallet's fixed set of message keys and the rules
+that give each of them a lifetime. The wallet is a contract account that
+holds the schedule's keys and answers signing requests
 with a blob. Its parts:
 
 - **window** — a fixed interval of block heights: window *w* covers
@@ -98,8 +93,15 @@ interface ISerialSigner {
     /// @notice The inscribed root committing to every message key address.
     function serialRoot() external view returns (bytes32);
 
+    /// @notice Leaf-count of the tree the inscribed root commits to: the
+    ///         number of windows the schedule covers. A power of two.
+    function scheduleWidth() external view returns (uint256);
+
     /// @notice Which schedule window covers a given chain height.
     function windowOf(uint64 height) external view returns (uint64);
+
+    /// @notice First block height of a window: the window's open.
+    function windowStart(uint64 window) external view returns (uint64);
 
     /// @notice The maximum distance, in blocks ahead of the current block,
     ///         at which a named height may lie: the ceiling. Chosen at
@@ -107,7 +109,8 @@ interface ISerialSigner {
     ///         through setMaxHeightAhead, whose authority check the
     ///         implementing wallet supplies. Read at verification, so a
     ///         change binds every blob presented afterward. 0 is legal
-    ///         and strictest: only heights at or behind the current block.
+    ///         and strictest: only heights in the current window and at
+    ///         or behind the current block.
     function maxHeightAhead() external view returns (uint64);
 
     /// @notice Lower (or raise) the ceiling. The implementing wallet
@@ -122,9 +125,10 @@ interface ISerialSigner {
 
     /// @notice Verify a message signature against the block-clock
     ///         schedule. MUST be view. Reverts on invalid. MUST verify:
-    ///         (1) the blob's named height is in the CURRENT window and
-    ///             is not more than maxHeightAhead() blocks ahead of the
-    ///             current block;
+    ///         (1) the blob's named height falls in the same window as
+    ///             block.number (windowOf(blob.height) ==
+    ///             windowOf(block.number)) and is not more than
+    ///             maxHeightAhead() blocks ahead of the current block;
     ///         (2) ECDSA recovery of serialDigest(height, message)
     ///         yields serialKey; (3) serialKey is THE leaf for the window
     ///         the blob names (not merely a leaf), by Merkle inclusion
@@ -149,7 +153,9 @@ Implementations:
 - `isValidSerialSignature` MUST NOT write state.
 - The tree's leaves MUST be `keccak256(keccak256(abi.encode(address)))` of each message key, in window order (the schedule's append order).
 - `isValidSerialSignature` MUST require `serialKey` to be the leaf for the window the blob names: the proof MUST establish inclusion of the leaf at the index `windowOf(blob.height)`, not merely of any leaf of the tree. Without this binding a key from a closed window can sign a digest at the current height and verify; with it, a recovered key's window is the only window it can serve.
-- `isValidSerialSignature` MUST reject a blob whose named height exceeds `block.number + maxHeightAhead()`. `maxHeightAhead` MUST be contract state, chosen at deployment as a constructor parameter, changeable only through `setMaxHeightAhead`, whose authority check MUST be the same as the authority that authorizes spending. The ceiling MUST be read at verification time, so that a change applies to every blob presented after it. 0 is a legal value and the strictest: only heights at or behind the current block verify. There is no disabled state.
+- `isValidSerialSignature` MUST require the blob's named height to fall in the same window as the current block: `windowOf(blob.height) == windowOf(block.number)`. A height from a closed window is dead; a height in a future window is refused outright, whatever the ceiling says.
+- `isValidSerialSignature` MUST reject a blob whose named height exceeds `block.number + maxHeightAhead()`. `maxHeightAhead` MUST be contract state, chosen at deployment as a constructor parameter, changeable only through `setMaxHeightAhead`, whose authority check MUST be the same as the authority that authorizes spending. The ceiling MUST be read at verification time, so that a change applies to every blob presented after it. 0 is a legal value and the strictest: only heights in the current window and at or behind the current block verify (the window-equality rule still applies). There is no disabled state.
+- The blob's `width` MUST equal `scheduleWidth()`, and the proof's sibling count MUST equal `log2(width)`; a proof is a path of exactly that length in a tree of that leaf count.
 - The ERC fixes no default ceiling. Implementations MAY choose a default (the constructor parameter) and MAY set it generously — of the order of 30 minutes of block production — knowing it can be tightened at any time; the reference implementation's own defaults are suggestions, not requirements.
 - The schedule is fixed: its width is the tree's leaf count and the tree cannot grow by appending. A larger schedule replaces the inscribed root with a new root over the new leaf list, a wallet-authorized transaction; the new leaves are computed off-chain against the canonical construction below and installed in one write.
 
@@ -389,13 +395,13 @@ blob's mortality rather than retry a dead blob.
 
 ## Backwards Compatibility
 
-No backward compatibility issues found. Verifiers interact with the account as with any contract; the signature blob is supplied through the application layer, not through transaction semantics.
+No backward compatibility issues found. Verifiers interact with the wallet as with any contract; the signature blob is supplied through the application layer, not through transaction semantics.
 
 ## Reference Implementation
 
 A reference implementation accompanies this ERC in the companion repository ([github.com/kayagoban/succession-contracts](https://github.com/kayagoban/succession-contracts)), which can be cloned and built with [Foundry](https://getfoundry.sh): `forge test` runs the full test suite covering the normative clauses of this specification (mortality semantics, digest canonicality, window-floor behavior, cross-era signature continuity).
 
-- `SerialSigner.sol` is the abstract verification protocol: schedule state, window arithmetic, digest, blob verification. It contributes data and knowledge, no authority; whoever inherits it contributes the authority.
+- `SerialSigner.sol` is the abstract verification protocol: schedule state (`deployHeight`, `validityWindow`, `serialRoot`, `scheduleWidth`, `maxHeightAhead`), window arithmetic (`windowOf`, `windowStart`), digest, blob verification. An invalid blob reverts with `BadBlobFormat()`; a zero `validityWindow` at construction reverts with `ZeroValidityWindow()`. It contributes data and knowledge, no authority; whoever inherits it contributes the authority.
 - `SerialRootBuilder.sol` is the canonical root construction as a `pure` function.
 - `SuccessionWallet.sol` composes this ERC with [the companion wallet ERC](./erc-XXX-rotation-mandated-wallet.md) (the rotation-mandated wallet) at one address. The composed implementation demonstrates that message-signing authority and spending authority are independent compartments; neither specification requires the other.
 
@@ -459,9 +465,12 @@ everything else: the window arithmetic, the proof, the digest and the blob.
 
 The reference implementation's suite is at [github.com/kayagoban/succession-contracts](https://github.com/kayagoban/succession-contracts) (`test/`, run with `forge test`), and covers the clauses of this specification:
 
+- `SerialSigner.t.sol` — the verification rules clause by clause: the digest's exact construction, window arithmetic (`windowOf` and its boundaries), the leaf-for-the-window binding, the ceiling boundary, and the rejection of malformed blobs.
 - `SerialSignerFuzz.t.sol` — property-based tests of the proof algebra: an honest-blob round-trip over randomized trees, a mutate-one-field-must-reject sweep across every blob field, window-boundary arithmetic, and ceiling-boundary checks (equality admits, +1 rejects, zero ceiling admits the current block only).
+- `E2ESerialBlob.t.sol` — blobs produced by the JavaScript library's two signing pipelines (`serialSignPersonal` and its fast twin) verify on-chain through `isValidSerialSignature` against the root the library built.
 - The window and digest twins (`windowOf`, `serialDigest`) are pinned byte-for-byte against the contract from the JavaScript side by the library's tests: [github.com/kayagoban/succession-library-js](https://github.com/kayagoban/succession-library-js) (`test/`).
-- The vanilla Merkle tree conventions are pinned against the OpenZeppelin `merkle-tree` package by forge tests: double-keccak leaf, sorted-pair node, leaf order not sorted, the root equal to the library's `StandardMerkleTree` root, and a JS-signed blob accepted by `isValidSerialSignature`.
+- The vanilla Merkle tree conventions are pinned against the OpenZeppelin `merkle-tree` package by forge tests (`VanillaSpike.t.sol` and the signed-blob end-to-end test): double-keccak leaf, sorted-pair node, leaf order not sorted, the root equal to the library's `StandardMerkleTree` root, and a JS-signed blob accepted by `isValidSerialSignature`.
+- The integration suite (`test/integration/`) runs the verification clauses live on anvil: `message_lane.py` builds and verifies blobs through the wallet's schedule, exercising the window binding, the ceiling, the stale-window death, and the window arithmetic against the deployed contract.
 
 ## Security Considerations
 
