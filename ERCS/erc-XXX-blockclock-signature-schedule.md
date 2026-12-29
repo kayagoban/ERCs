@@ -186,9 +186,44 @@ width-0 tree has no leaf and no root; no conforming schedule has width 0.
 
 This ERC does not define a mapping to [ERC-1271](./eip-1271.md)'s `isValidSignature(address,bytes)`: that interface returns a time-independent yes/no, while schedule validity is time-dependent. Implementations MAY expose ERC-1271 with their own semantics; the semantics are out of scope here.
 
+### Normative wallet behavior
+
+1. The wallet MUST derive the window from the height
+   (`windowOf(height)`) and sign with the key already folded into that
+   window's leaf — never a key chosen by the dapp, never the wallet's
+   spend key.
+2. The wallet MUST enforce the ceiling (`height <= block.number +
+   maxHeightAhead`) BEFORE any secure-element interaction, and MUST refuse
+   heights below `deployHeight`.
+3. The wallet SHOULD verify that its derived key for the window equals
+   the key recorded in its schedule memory, and refuse on mismatch (a
+   corrupted memory must produce a refusal, never a doomed blob).
+4. The wallet MUST return a blob the verifier accepts for the request's
+   message: signed by the window's key over the schedule's digest for that
+   height and message, with that window's proof. It MUST NOT return a
+   signature over any other digest (no EIP-191 framing, no other
+   construction), and if it cannot produce a conforming blob it MUST
+   refuse with a legible error.
+5. The wallet SHOULD keep the schedule record locally and SHOULD refuse
+   to sign unless the proof it returns agrees with the record's root and
+   the record agrees with the wallet's live `serialRoot`. Because the
+   chain stores only `(serialRoot, width)`, the record may be the lean
+   form — the lane's `stemXpub`, `width`, `deployHeight`, and
+   `serialRoot` — which requires no stored leaf addresses and fits any
+   schedule size; a wallet MAY keep a materialized list instead. The
+   wallet SHOULD sign by whatever means the platform allows: the proof
+   need not rebuild the whole tree, and the computation MAY be parallel
+   where the platform can do it.
+6. The wallet MUST compute the EIP-712 hash (`TypedDataEncoder.hash(domain,
+   types, message)`) itself from the payload, and sign the serial digest
+   over it; the height is bound beside the hash.
+7. The wallet SHOULD present the typed data's `primaryType`, `types`,
+   `domain`, and `message` to the user before signing, rendered as data
+   rather than markup.
+
 ### The schedule record
 
-Clause 5's schedule record is the wallet's local copy of the schedule. It
+The schedule record is the wallet's local copy of the schedule (clause 5). It
 holds what the wallet must know before it can sign and prove; without it
 the wallet has only the chain's `(serialRoot, width)` and cannot produce a
 blob.
@@ -288,35 +323,6 @@ uint256 width, bytes32[] siblings)` — suitable for
 direct use as the `blob` argument of `isValidSerialSignature(bytes32
 message, SerialBlob blob)`.
 
-Normative wallet-behavior clauses:
-
-1. The wallet MUST derive the window from the height
-   (`windowOf(height)`) and sign with the key already folded into that
-   window's leaf — never a key chosen by the dapp, never the wallet's
-   spend key.
-2. The wallet MUST enforce the ceiling (`height <= block.number +
-   maxHeightAhead`) BEFORE any secure-element interaction, and MUST refuse
-   heights below `deployHeight`.
-3. The wallet SHOULD verify that its derived key for the window equals
-   the key recorded in its schedule memory, and refuse on mismatch (a
-   corrupted memory must produce a refusal, never a doomed blob).
-4. The wallet MUST return a blob the verifier accepts for the request's
-   message: signed by the window's key over the schedule's digest for that
-   height and message, with that window's proof. It MUST NOT return a
-   signature over any other digest (no EIP-191 framing, no other
-   construction), and if it cannot produce a conforming blob it MUST
-   refuse with a legible error.
-5. The wallet SHOULD keep the schedule record locally and SHOULD refuse
-   to sign unless the proof it returns agrees with the record's root and
-   the record agrees with the wallet's live `serialRoot`. Because the
-   chain stores only `(serialRoot, width)`, the record may be the lean
-   form — the lane's `stemXpub`, `width`, `deployHeight`, and
-   `serialRoot` — which requires no stored leaf addresses and fits any
-   schedule size; a wallet MAY keep a materialized list instead. The
-   wallet SHOULD sign by whatever means the platform allows: the proof
-   need not rebuild the whole tree, and the computation MAY be parallel
-   where the platform can do it.
-
 ### `serial_signTypedData` — structured data (EIP-712 shape)
 
 For structured data the wallet accepts the same payload a typed-data
@@ -342,15 +348,8 @@ passing that same hash as the message:
 isValidSerialSignature(TypedDataEncoder.hash(domain, types, message), blob)
 ```
 
-Wallet-behavior clauses (in addition to the `serial_signPersonal` clauses,
-which apply unchanged):
-
-6. The wallet MUST compute the EIP-712 hash (`TypedDataEncoder.hash(domain,
-   types, message)`) itself from the payload, and sign the serial digest
-   over it; the height is bound beside the hash.
-7. The wallet SHOULD present the typed data's `primaryType`, `types`,
-   `domain`, and `message` to the user before signing, rendered as data
-   rather than markup.
+Clauses 6 and 7 (in *Normative wallet behavior*) apply in addition to
+clauses 1–5, which apply unchanged.
 
 ### The partial-proof requirement
 
