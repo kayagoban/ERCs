@@ -13,7 +13,7 @@ requires: 1271
 
 ## Abstract
 
-This ERC specifies a signature-verification scheme for contract accounts in which message keys expire by block height. At deployment, one Merkle root is inscribed committing to the leaf hash of every message key the account will use: leaf *i* is the key whose signatures are valid during window *i*, where window *i* covers a fixed interval of block heights. A verifier checks four facts: that the named height is in the current window; that it lies within the account's ceiling; that ECDSA recovers the claimed key from a digest binding that height; and that the key is the leaf for the window the blob names (not merely a leaf of the tree), via a Merkle inclusion proof. The scheme fixes the digest construction, the window arithmetic, the ceiling, and the proof algebra.
+This ERC specifies a signature-verification scheme for contract accounts — wallets — in which message keys expire by block height. At deployment, one Merkle root is inscribed committing to the leaf hash of every message key the account will use: leaf *i* is the key whose signatures are valid during window *i*, where window *i* covers a fixed interval of block heights. The wallet holds the keys and answers a signing request for a given height: it derives the window from that height, signs with the key committed to the window's leaf, and returns the blob a verifier checks. A verifier checks four facts: that the named height is in the current window; that it lies within the account's ceiling; that ECDSA recovers the claimed key from a digest binding that height; and that the key is the leaf for the window the blob names (not merely a leaf of the tree), via a Merkle inclusion proof. The scheme fixes the digest construction, the window arithmetic, the ceiling, and the proof algebra.
 
 ## Motivation
 
@@ -32,7 +32,9 @@ The key words "MUST", "MUST NOT", "REQUIRED", "SHALL", "SHALL NOT", "SHOULD", "S
 ### Terms
 
 A **schedule** is one account's fixed set of message keys and the rules
-that give each of them a lifetime. Its parts:
+that give each of them a lifetime. The account is a contract account — a
+**wallet** — that holds the schedule's keys and answers signing requests
+with a blob. Its parts:
 
 - **window** — a fixed interval of block heights: window *w* covers
   `[deployHeight + w·validityWindow, deployHeight + (w+1)·validityWindow)`.
