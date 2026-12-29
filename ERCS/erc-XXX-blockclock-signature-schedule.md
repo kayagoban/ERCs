@@ -17,6 +17,13 @@ This ERC specifies a signature-verification scheme for contract accounts — wal
 
 ## Motivation
 
+The cryptography the world runs on is being attacked at the mathematical
+layer: a quantum computer executing Shor's algorithm would recover today's
+elliptic-curve keys, and an AI-driven advance against the same mathematics
+is the same event arriving by another road. Either way the key that signed
+yesterday can be turned into the key that signs tomorrow. That is the
+attack this ERC exists to answer.
+
 Message signatures do not expire. A signature over a login or an attestation remains valid for as long as its key is trusted; nothing in the verification path ties it to the time it was made. The strategy here is to create messages whose signature is valid only during a specified window of blocks.
 
 This ERC specifies message keys that expire by construction, so the set of signatures that remain verifiable is bounded by chain height rather than by user action. It is intended for logins, permits, attestations, and other message-signing flows over existing dapp infrastructure.
