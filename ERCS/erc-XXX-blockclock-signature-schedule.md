@@ -17,10 +17,10 @@ This ERC specifies a signature-verification scheme for contract accounts — wal
 
 ## Motivation
 
-The cryptography the world runs on is being attacked at the mathematical
-layer: a quantum computer executing Shor's algorithm would recover today's
-elliptic-curve keys, and an AI-driven advance against the same mathematics
-is the same event arriving by another road. Either way the key that signed
+The cryptography the world runs on faces possible attacks at the
+mathematical layer: a quantum computer executing Shor's algorithm would
+recover today's elliptic-curve keys, and an AI-driven advance against the
+same mathematics is the same event arriving by another road. Either way the key that signed
 yesterday can be turned into the key that signs tomorrow. That is the
 attack this ERC exists to answer.
 
