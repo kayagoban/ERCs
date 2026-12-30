@@ -85,6 +85,10 @@ interface IRotatingWallet {
 
     /// @notice Set the successor stipend.
     function setStipend(uint256 newStipend) external;
+
+    /// @notice Accept plain ether: the wallet is a fundable address (a payer
+    ///         may send to it directly, mid-transact or any time).
+    receive() external payable;
 }
 ```
 
@@ -104,7 +108,7 @@ A plugin or front-end integrates with the wallet through six facts: the signer g
 The stipend exists to prevent the rotation from reaching an unfunded state: without delivery the wallet would deadlock after one rotation. Implementations:
 
 - MUST deliver the stipend to `nextSigner` BEFORE the cargo call executes. The successor is funded no matter what the callee does; the wallet never reaches an unfunded state through a spend.
-- MAY deliver less than the full stipend if the wallet's balance is insufficient (delivering the whole balance is the conformant minimum).
+- MAY deliver less than the full stipend if the wallet's balance is insufficient (delivering the whole balance, when it is less than the stipend, is the required minimum).
 - SHOULD keep the remaining balance in the wallet. The stipend is working fuel for the current signer, not a distribution: draining the treasury into each successor key would fragment funds across an ever-growing set of keys.
 - A conformant wallet's own software MAY observe `TransactionIsSuccess(false)` events whose proximate cause is wallet balance (cargo `value` plus stipend exceeding the balance at rotation) and MAY suggest to the holder that `setStipend` be increased. The standard requires no diagnostic. Cargo starvation is deliberate design: the money to complete a failed spend is now held by the spend's new owner.
 
@@ -142,7 +146,7 @@ The same repository provides `SuccessionWallet.sol`, which composes this ERC wit
 
 **Mortality, not hardness.** This scheme does not resist key recovery; it expires the recovered key's usefulness. The threat it exists for is not only the quantum computer. A mathematical advance that recovers secp256k1 keys is a recovery means of the same kind, and the rotation answers it the same way. Long-lived secret keys are replaced by a queue of short-lived ones. An adversary who recovers a spent key finds the wallet has moved to its successor. Recovery of the phrase or root material backing the whole key queue remains fatal, as with any HD wallet.
 
-**Succession correctness.** Demotion of the previous key MUST precede the external call, and MUST survive every outcome of it: the demotion is the transaction's purpose, the spend is its cargo. A wallet that pays first and rotates later can be re-entered by the still-authorized key during the call; a wallet whose demotion can be unwound by a failing cargo grants the callee authority over the wallet's constitution. Stipend delivery executes holder-supplied code mid-`transact`; every state visible mid-flight is a legal state of the succession.
+**Succession correctness.** Demotion of the previous key MUST precede the external call, and MUST survive every outcome of it: the demotion is the transaction's purpose, the spend is its cargo. A wallet that pays first and rotates later can be re-entered by the still-authorized key during the call; a wallet whose demotion can be unwound by a failing cargo grants the callee authority over the wallet's constitution.
 
 **The receipt-status asymmetry.** Because a failed cargo does not revert the transaction, `receipt.status` no longer implies the spend delivered. A dapp that reports success from the status bit alone will under-report (show nothing where a success toast was earned) — it will not mis-report. The cargo's verdict is read from `TransactionIsSuccess(bool)`: every `transact` that reaches the cargo call emits exactly one such event, so `true` is positive proof of delivery and `false` is proof it did not deliver. Wallet software that mediates the wallet MUST convey cargo failure to the originating caller; the `TransactionIsSuccess` event is the chain's copy of the truth for monitors and indexers. Integration guides SHOULD state: for this wallet class, the `TransactionIsSuccess` event is the  verdict of execution.
 
