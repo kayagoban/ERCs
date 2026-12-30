@@ -54,7 +54,9 @@ interface IRotatingWallet {
     /// @notice The signer authorized to use the wallet right now.
     function signer() external view returns (address);
 
-    /// @notice Count of rotations since deployment.
+    /// @notice The seat's block height: the block at which the current
+    ///         signer became the signer (the deploy block at birth; the
+    ///         rotation block after a transact). Not a count of rotations.
     function hdPathIndex() external view returns (uint64);
 
     /// @notice Ether delivered to each next signer.
@@ -64,7 +66,7 @@ interface IRotatingWallet {
     ///         the spend is its cargo. Ordering is fixed:
     ///         (1) checks (caller authority, non-self succession);
     ///         (2) signer = nextSigner, emit SignerIsChanged(),
-    ///             hdPathIndex += 1 — UNCONDITIONALLY;
+    ///             hdPathIndex = block.number — UNCONDITIONALLY;
     ///         (3) stipend delivered to nextSigner (whole balance if
     ///             less than the stipend);
     ///         (4) the cargo call (to, value, data) executes under a
@@ -76,7 +78,10 @@ interface IRotatingWallet {
     ///         failed cargo leaves the value in the wallet — held by
     ///         the successor, who may retry it. Every attempt consumes
     ///         one rotation: a key is used whether or not the spend
-    ///         lands.
+    ///         lands. The successor's seat is the rotation block's
+    ///         height — the block clock names it, so no rotation of this
+    ///         wallet (or of any wallet from the same seed) re-seats a
+    ///         key.
     function transact(address to, uint256 value, bytes calldata data,
                       address nextSigner) external payable;
 
@@ -96,10 +101,10 @@ interface IRotatingWallet {
 
 A plugin or front-end integrates with the wallet through six facts: the signer getter, the index, the event, the spend door, the exit, and the stipend. Nothing else needs to be read.
 
-- **Read state.** `signer()` MUST return the key authorized right now; `hdPathIndex()` MUST return the count of rotations, starting at 0. Both are contract state, and both change only on a rotation.
+- **Read state.** `signer()` MUST return the key authorized right now; `hdPathIndex()` MUST return the seat's block height — the block at which the current signer became the signer: the deploy block at birth (as named by the deployer), the rotation block after a `transact`. It is not a count of rotations. Both are contract state, and both change only on a rotation.
 - **Watch the rotation.** `transact` MUST emit `SignerIsChanged()` on every key change, with no arguments. Its signature is identical in every implementation, so a plugin's filter is written once: a log of `SignerIsChanged()` means "the key changed; call `signer()` for the new one".
-- **Send.** `transact` MUST revert if `msg.sender != signer()`, and MUST revert if `nextSigner == signer()` (self-succession). It MUST set `signer` to `nextSigner` and increment `hdPathIndex` before the external call executes, so a reentrant call from the callee sees the new signer, not the old one. The demotion MUST be unconditional: once the checks pass, no later step of `transact` — stipend delivery, the cargo call, the outcome announcement — may abort, revert, or unwind the rotation. A failed cargo MUST emit `TransactionIsSuccess(false)` and MUST leave the cargo's `value` in the wallet; a successful cargo MUST emit `TransactionIsSuccess(true)`.
-- **Derive the next key.** `nextSigner` MUST be freshly derived by the holder's device (e.g. HD path `m/44'/60'/235711'/0'/n` where `n = hdPathIndex`). The contract MUST NOT verify the derivation; authentication is by `msg.sender` alone.
+- **Send.** `transact` MUST revert if `msg.sender != signer()`, and MUST revert if `nextSigner == signer()` (self-succession). It MUST set `signer` to `nextSigner` and set `hdPathIndex` to `block.number` before the external call executes, so a reentrant call from the callee sees the new signer, not the old one. The demotion MUST be unconditional: once the checks pass, no later step of `transact` — stipend delivery, the cargo call, the outcome announcement — may abort, revert, or unwind the rotation. A failed cargo MUST emit `TransactionIsSuccess(false)` and MUST leave the cargo's `value` in the wallet; a successful cargo MUST emit `TransactionIsSuccess(true)`.
+- **Derive the next key.** `nextSigner` MUST be freshly derived by the holder's device: the signer lane's seat is the block height, so the key at the seat `n = hdPathIndex` is the current signer (e.g. HD path `m/44'/60'/235711'/0/<n>`), and a successor's seat becomes the rotation block's height. The contract MUST NOT verify the derivation; authentication is by `msg.sender` alone.
 - **Exit.** `scrape` MUST transfer the wallet's entire ETH balance to `to`.
 - **Stipend.** `stipend()` is the ether handed to each next signer; `setStipend` changes it. See below.
 

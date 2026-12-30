@@ -41,10 +41,12 @@ holds the schedule's keys and answers signing requests
 with a blob. Its parts:
 
 - **window** — a fixed interval of block heights: window *w* covers
-  `[deployHeight + w·validityWindow, deployHeight + (w+1)·validityWindow)`.
+  `[scheduleOrigin + w·validityWindow, scheduleOrigin + (w+1)·validityWindow)`.
   `windowOf(height)` names the window a height falls in.
-- **deployHeight** — the block at which the schedule is anchored; window 0
-  starts there.
+- **scheduleOrigin** — the block at which the schedule is anchored; window 0
+  starts there. It is named at deployment (a `createWallet` parameter), not
+  read from `block.number`: the schedule begins at the origin the deployer
+  chose.
 - **validityWindow** — the number of blocks one window spans.
 - **leaf** — one message key, recorded as the address of its public key.
   The schedule is an ordered list of leaves: leaf *i* is the key whose
@@ -87,7 +89,7 @@ struct SerialBlob {
 /// @title Block-Clock Signature Schedule
 interface ISerialSigner {
     /// @notice Chain height the schedule is anchored to: window 0 starts here.
-    function deployHeight() external view returns (uint64);
+    function scheduleOrigin() external view returns (uint64);
 
     /// @notice Blocks one message key's signature stays usable.
     function validityWindow() external view returns (uint64);
@@ -152,7 +154,7 @@ Implementations:
 
   `abi.encode` over fixed-size fields is REQUIRED (not `abi.encodePacked`): every field occupies one 32-byte slot, so the encoding is injective.
 
-- `windowOf` MUST return `(height − deployHeight) / validityWindow`, truncating integer division.
+- `windowOf` MUST return `(height − scheduleOrigin) / validityWindow`, truncating integer division.
 - The blob's `width` MUST equal `scheduleWidth()`, and the proof's sibling count MUST equal `log2(width)`; a proof is a path of exactly that length in a tree of that leaf count.
 - The ERC fixes no default ceiling. Implementations MAY choose a default (the constructor parameter) and MAY set it generously — of the order of 30 minutes of block production — knowing it can be tightened at any time; the reference implementation's own defaults are suggestions, not requirements.
 - The schedule is fixed: its width is the tree's leaf count and the tree cannot grow by appending. A larger schedule MAY replace the inscribed root with a new root over the existing root; the new leaves are computed off-chain against the canonical construction below and installed in one write.
@@ -211,7 +213,7 @@ This ERC does not define a mapping to [ERC-1271](./eip-1271.md)'s `isValidSignat
    spend key.
 2. The wallet MUST enforce the ceiling (`height <= block.number +
    maxHeightAhead`) BEFORE any secure-element interaction, and MUST refuse
-   heights below `deployHeight`.
+   heights below `scheduleOrigin`.
 3. The wallet SHOULD verify that its derived key for the window equals
    the key recorded in its schedule memory, and refuse on mismatch (a
    corrupted memory must produce a refusal, never a doomed blob).
@@ -225,7 +227,7 @@ This ERC does not define a mapping to [ERC-1271](./eip-1271.md)'s `isValidSignat
    to sign unless the proof it returns agrees with the record's root and
    the record agrees with the wallet's live `serialRoot`. Because the
    chain stores only `(serialRoot, width)`, the record may be the lean
-   form — the lane's `stemXpub`, `width`, `deployHeight`, and
+   form — the lane's `stemXpub`, `width`, `scheduleOrigin`, and
    `serialRoot` — which requires no stored leaf addresses and fits any
    schedule size; a wallet MAY keep a materialized list instead. The
    wallet SHOULD sign by whatever means the platform allows: the proof
@@ -252,27 +254,32 @@ blob.
    (such as the BIP-44 account path, whose public keys are widely exposed
    on-chain through ordinary use); it SHOULD be an out-of-the-ordinary
    lane unlikely to have been used elsewhere. The reference
-   implementation's lane `m/44'/60'/23571113'/0/i` MAY be used.
-2. **Stem xpub.** The extended public key at the lane's hardened stem.
-   Every key is derived from it and an index alone: a schedule key is the
-   stem's child at its index. It is derived at the hardened segment so
-   the schedule can be mined and proven without the seed; it cannot
-   spend.
-3. **Leaf.** One key of the lane, at index *i*: the address whose leaf hash
+   implementation's lane `m/44'/60'/23571113'/0'/0/windowStart(i)` MAY be
+   used: the leaf segment is the window's first block height, not the
+   window ordinal.
+2. **Stem xpub.** The extended public key at the lane's hardened stem
+   (`m/44'/60'/23571113'/0'` — cut at the last hardened segment). Every
+   key is derived from it and a height alone: the leaf is the stem's
+   child `0`, then the child at `windowStart(i)`. It is derived at the
+   hardened segment so the schedule can be mined and proven without the
+   seed; it cannot spend.
+3. **Leaf.** One key of the lane, for window *i*: the address at
+   `windowStart(i)` (`scheduleOrigin + i·validityWindow`), whose leaf hash
    is `keccak256(keccak256(abi.encode(address)))` (see the canonical root
-   construction). Leaf *i* is window *i*'s key — a leaf index is a window
-   index.
+   construction). Leaf *i* is window *i*'s key — the leaf index is the
+   window index, and the leaf's path segment is the window's first block
+   height.
 4. **Width.** The number of leaves: how many windows the schedule covers.
    Window *w* exists iff *w* is less than the width; the tree's leaf count
    is the width, a power of two.
 5. **Serial root.** The inscribed commitment to every leaf: the single
    hash at the top of the tree (the canonical root construction).
-6. **Deploy height.** The block at which the schedule is anchored; window
-   *w* covers the interval from the deploy height plus *w* windows to the
-   next. It is the chain's own value, read from the wallet.
+6. **Schedule origin.** The block at which the schedule begins; window
+   *w* covers the interval from the origin plus *w* windows to the next.
+   It is a deployment parameter read from the wallet (`scheduleOrigin()`).
 
 The record holds steps 2 through 6 — the stem xpub, the width, the serial
-root, the deploy height, with the lane's path. It is derivation-based, not
+root, the schedule origin, with the lane's path. It is derivation-based, not
 materialized: a conforming wallet NEED NOT store the address list, the HD
 paths, or the leaf hashes — the schedule is fully determined by the values
 above, and the leaf at index *w* (step 3) is re-derived when needed
@@ -282,8 +289,8 @@ the serial root as well, as the anchor against the chain's current value.
 **What the wallet derives at signing**, from the record: the window, the
 key, the proof.
 
-- **Window.** The index the blob names: the height, less the deploy
-  height, divided by the window length — the leaf at that index is the
+- **Window.** The index the blob names: the height, less the schedule
+  origin, divided by the window length — the leaf at that index is the
   key.
 - **Signing key.** The leaf called by the window, derived from the stem
   xpub.
@@ -401,7 +408,7 @@ No backward compatibility issues found. Verifiers interact with the wallet as wi
 
 A reference implementation accompanies this ERC in the companion repository ([github.com/kayagoban/succession-contracts](https://github.com/kayagoban/succession-contracts)), which can be cloned and built with [Foundry](https://getfoundry.sh): `forge test` runs the full test suite covering the normative clauses of this specification (mortality semantics, digest canonicality, window-floor behavior, cross-era signature continuity).
 
-- `SerialSigner.sol` is the abstract verification protocol: schedule state (`deployHeight`, `validityWindow`, `serialRoot`, `scheduleWidth`, `maxHeightAhead`), window arithmetic (`windowOf`, `windowStart`), digest, blob verification. An invalid blob reverts with `BadBlobFormat()`; a zero `validityWindow` at construction reverts with `ZeroValidityWindow()`. It contributes data and knowledge, no authority; whoever inherits it contributes the authority.
+- `SerialSigner.sol` is the abstract verification protocol: schedule state (`scheduleOrigin`, `validityWindow`, `serialRoot`, `scheduleWidth`, `maxHeightAhead`), window arithmetic (`windowOf`, `windowStart`), digest, blob verification. An invalid blob reverts with `BadBlobFormat()`; a zero `validityWindow` at construction reverts with `ZeroValidityWindow()`. It contributes data and knowledge, no authority; whoever inherits it contributes the authority.
 - `SerialRootBuilder.sol` is the canonical root construction as a `pure` function.
 - `SuccessionWallet.sol` composes this ERC with [the companion wallet ERC](./erc-XXX-rotation-mandated-wallet.md) (the rotation-mandated wallet). The composed implementation demonstrates that message-signing authority and spending authority are independent compartments; neither specification requires the other.
 
