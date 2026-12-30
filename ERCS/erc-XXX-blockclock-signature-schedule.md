@@ -19,9 +19,9 @@ This ERC lets a contract-account wallet sign messages with keys that expire by b
 The cryptography the world runs on faces possible attacks at the
 mathematical layer: a quantum computer executing Shor's algorithm would
 recover today's elliptic-curve keys, and an AI-driven advance against the
-same mathematics is the same event arriving by another road. 
+same mathematics is the same event arriving by another road.
 
-We respond with two strategies: first, to create messages whose signature is valid only during a specified window of blocks.  Second, the proposal completely divorces message signing keys from transaction signing keys.
+We respond with two strategies: first, to make messages whose signature is valid only during a specified window of blocks.  Second, the proposal completely divorces message signing keys from transaction signing keys.
 
 The scheme is orthogonal to the signature family. It pins expiry and key class, not the mathematics of the signature: the window and the leaf binding apply the same way to an elliptic-curve key or to a hash-based one. A SPHINCS+ key is not itself under attack, so it has no need to expire by that road; the schedule gives it a lifetime anyway, because the thing that must be bounded is how long a signed statement can be used, not whether the key can be cracked. A rotation that is required for a classical key today is the same rotation a post-quantum key will want to be standing on when the ground moves.
 
@@ -143,6 +143,7 @@ interface ISerialSigner {
 
 Implementations:
 
+- The tree's leaves MUST be `keccak256(keccak256(abi.encode(address)))` of each message key, in window order (the schedule's append order).
 - `serialDigest` MUST be constructed exactly as:
 
   ```solidity
@@ -152,14 +153,13 @@ Implementations:
   `abi.encode` over fixed-size fields is REQUIRED (not `abi.encodePacked`): every field occupies one 32-byte slot, so the encoding is injective.
 
 - `windowOf` MUST return `(height − deployHeight) / validityWindow`, truncating integer division.
+- The blob's `width` MUST equal `scheduleWidth()`, and the proof's sibling count MUST equal `log2(width)`; a proof is a path of exactly that length in a tree of that leaf count.
+- The ERC fixes no default ceiling. Implementations MAY choose a default (the constructor parameter) and MAY set it generously — of the order of 30 minutes of block production — knowing it can be tightened at any time; the reference implementation's own defaults are suggestions, not requirements.
+- The schedule is fixed: its width is the tree's leaf count and the tree cannot grow by appending. A larger schedule MAY replace the inscribed root with a new root over the existing root; the new leaves are computed off-chain against the canonical construction below and installed in one write.
 - `isValidSerialSignature` MUST NOT write state.
-- The tree's leaves MUST be `keccak256(keccak256(abi.encode(address)))` of each message key, in window order (the schedule's append order).
 - `isValidSerialSignature` MUST require `serialKey` to be the leaf for the window the blob names: the proof MUST establish inclusion of the leaf at the index `windowOf(blob.height)`, not merely of any leaf of the tree. Without this binding a key from a closed window can sign a digest at the current height and verify; with it, a recovered key's window is the only window it can serve.
 - `isValidSerialSignature` MUST require the blob's named height to fall in the same window as the current block: `windowOf(blob.height) == windowOf(block.number)`. A height from a closed window is dead; a height in a future window is refused outright, whatever the ceiling says.
 - `isValidSerialSignature` MUST reject a blob whose named height exceeds `block.number + maxHeightAhead()`. `maxHeightAhead` MUST be contract state, chosen at deployment as a constructor parameter, changeable only through `setMaxHeightAhead`, whose authority check MUST be the same as the authority that authorizes spending. The ceiling MUST be read at verification time, so that a change applies to every blob presented after it. 0 is a legal value and the strictest: only heights in the current window and at or behind the current block verify (the window-equality rule still applies). There is no disabled state.
-- The blob's `width` MUST equal `scheduleWidth()`, and the proof's sibling count MUST equal `log2(width)`; a proof is a path of exactly that length in a tree of that leaf count.
-- The ERC fixes no default ceiling. Implementations MAY choose a default (the constructor parameter) and MAY set it generously — of the order of 30 minutes of block production — knowing it can be tightened at any time; the reference implementation's own defaults are suggestions, not requirements.
-- The schedule is fixed: its width is the tree's leaf count and the tree cannot grow by appending. A larger schedule replaces the inscribed root with a new root over the new leaf list, a wallet-authorized transaction; the new leaves are computed off-chain against the canonical construction below and installed in one write.
 
 ### Canonical root construction
 
@@ -390,9 +390,7 @@ blob's mortality rather than retry a dead blob.
 - **The block clock.** Block heights are monotonically increasing and require no transaction to advance. Anchoring validity windows to heights means no trusted timestamps. The verifier names the height in its challenge and bears the timing judgment; the contract judges only membership.
 - **The ceiling is part of the schema.** Nothing in the schedule constrains how far ahead of the current block a verifier's challenge may name. A dishonest verifier can name a height far in the future, collect a signature over the digest binding that height, and wait: the signature is gathered today and verifies when the chain reaches the named window. The named height is therefore judged against `maxHeightAhead` at verification, and the parameter's value belongs to the wallet. There is a single value; changing it is one state update whose effect is read at verification time, so a blob presented after the update is judged by the new value.
 - **Height inside the digest.** The signed digest binds the named height, so a blob from block N is not verifiable at a height other than N, independent of window arithmetic.
-- **A fixed-width Merkle tree rather than anything more elaborate.** The commitment is a perfect binary Merkle tree in the widely used OpenZeppelin dialect — double-keccak leaves, sorted-pair nodes, one root — so every Merkle library and auditor recognises the construction on sight. The schedule is fixed once inscribed: growing it replaces the root with a new root over the larger list, a single storage write, computed off-chain against the canonical construction. Verification cost grows logarithmically with schedule size.
 - **The signature carries its proof.** Verification requires no indexer, no event scan, and no off-chain state: the blob names the height, the key, and the proof, and the contract already holds the root. Third parties verify with one `view` call.
-- **The Merkle tree is efficient where it counts.** A proof is a sibling path from the leaf to the root, not a walk over the schedule; the record a wallet keeps is the stem extended key, the width, the root and the deployed height, not a list of keys; signing needs one fold of the leaf's part, not a rebuild of the whole tree.
 - **Why the construction itself is standardized.** `serialRoot` commits to a schedule. If two implementations built the same schedule differently, they would end up with different roots for the same keys, and a proof generated against one root could never verify against the other's commitment. The roots themselves must be built the same way for signatures to be portable from one implementation to another.
 
 ## Backwards Compatibility
@@ -405,7 +403,7 @@ A reference implementation accompanies this ERC in the companion repository ([gi
 
 - `SerialSigner.sol` is the abstract verification protocol: schedule state (`deployHeight`, `validityWindow`, `serialRoot`, `scheduleWidth`, `maxHeightAhead`), window arithmetic (`windowOf`, `windowStart`), digest, blob verification. An invalid blob reverts with `BadBlobFormat()`; a zero `validityWindow` at construction reverts with `ZeroValidityWindow()`. It contributes data and knowledge, no authority; whoever inherits it contributes the authority.
 - `SerialRootBuilder.sol` is the canonical root construction as a `pure` function.
-- `SuccessionWallet.sol` composes this ERC with [the companion wallet ERC](./erc-XXX-rotation-mandated-wallet.md) (the rotation-mandated wallet) at one address. The composed implementation demonstrates that message-signing authority and spending authority are independent compartments; neither specification requires the other.
+- `SuccessionWallet.sol` composes this ERC with [the companion wallet ERC](./erc-XXX-rotation-mandated-wallet.md) (the rotation-mandated wallet). The composed implementation demonstrates that message-signing authority and spending authority are independent compartments; neither specification requires the other.
 
 To try the scheme end to end, a browser extension is the reference client:
 [github.com/kayagoban/succession-plugin](https://github.com/kayagoban/succession-plugin)
@@ -432,7 +430,7 @@ are folded up to the stored root (`merkle_climb`), which the path must
 match before use. The path is pinned against the JavaScript library bit for
 bit, and the signed blob is verified on-chain by `isValidSerialSignature`.
 
-It reaches a sign well under a few seconds at four-year width (2^21 leaves)
+It reaches a sign well under a second at four-year width (2^21 leaves)
 with two techniques, neither of which changes the blob or the verification
 path:
 
@@ -476,15 +474,12 @@ The reference implementation's suite is at [github.com/kayagoban/succession-cont
 
 ## Security Considerations
 
-**Key recovery is out of scope; the schedule limits what a recovered key buys.** This scheme does not make keys harder to recover. It makes a recovered key useful for less time. The threat is not only the quantum computer: an advance that recovers secp256k1 keys is the same kind of event, and the schedule answers it the same way. A secret key lives for one window and is then replaced by the next one in the queue. An adversary who recovers a message key finds its window closed, as long as the leaf binding is enforced and the ceiling holds: the key opens the window it is the leaf for, and only while that window is current. Recovery of the phrase or the root material behind the whole queue is fatal, as it is for any HD wallet. This bound is a property of the schedule, not of the signature scheme: a SPHINCS+ key is not under attack, and needs no expiry to be safe; the window bounds the use of a signed statement regardless, which is a different question from whether the key can be recovered.
+**The schedule limits what a recovered key buys.** This scheme does not make keys harder to recover. It makes a recovered key useful for less time. The threat is not only the quantum computer: an advance that recovers secp256k1 keys is the same kind of event, and the schedule answers it the same way.
 
-**Message keys are not transaction keys.** Rotation bounds how long a recovered key is useful; the separation of key classes bounds what it is useful for. A message key signs messages and nothing else: it is never the key that authorizes moving funds, and a schedule is never the spending key set (clause 1: the wallet never signs with its spend key). A recovered message key therefore buys a login or an attestation for one window, not the account. This is why the scheme composes with a wallet's own spending authority rather than replacing it: the wallet keeps its transaction keys (also disposable, under the wallet's own rotation), and the schedule is a separate, parallel set that exists only to prove identity. A message-signing key that was also a spending key would collapse the two boundaries into one — the recovered key would carry the authority the schedule was meant to keep away from it. The reference implementation demonstrates the strongest form: message keys are a distinct set of disposable keys, derived on their own lane, never the wallet's transaction keys.
+**Message keys are not transaction keys.**
 
-**Signatures stay verifiable until their window closes.** A signature is valid from the moment it is produced until the end of the window named by its height. That interval is the exposure. `validityWindow` SHOULD be tuned so a human can confirm a signature on a device; a wall-clock target on the order of tens of seconds is typical.
 
-**The ceiling and the window bound the exposure.** A signature stays valid for the ceiling plus the window at its far end. If that span is longer than an adversary needs to recover the signing key, a signature gathered now can be cracked later and still verify before the window closes. The published frontier for a 256-bit curve is minutes (see the reference implementation's security notes). A ceiling at or past that frontier is a value at which the design's margin argument no longer holds. This ERC fixes no number (the frontier moves) and forbids no value; it states the consequence for whoever sets one. Implementations SHOULD state the same consequence beside their own default.
-
-**Root overwrite is privileged.** A schedule replacement rewrites the inscribed root wholesale. Whatever authority performs the overwrite can impersonate every future window. Implementations MUST gate root updates behind the same authority that authorizes spending, and SHOULD make the gate auditable. This ERC does not specify the gate; the wallet it composes with (or any inheritor) supplies it.
+**The ceiling and the window bound a key's exposure.**
 
 **Window timing on L2s and reorgs.** Windows are counted in blocks, and block production cadence varies by network. Deployment tooling SHOULD choose `validityWindow` per chain so the window holds the same wall-clock seconds everywhere. Heights during reorgs may shift membership across a window boundary; verifiers SHOULD name the height after finality where the application requires it.
 
