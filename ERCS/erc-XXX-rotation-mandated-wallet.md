@@ -1,7 +1,7 @@
 ---
 eip: TBD
 title: Rotation-Mandated Wallet
-description: A contract wallet whose signing key expires after each transaction and is replaced by a fresh key with each spend.
+description: A contract wallet whose signing key is retired when another key is named, proven against a committed list of keys the wallet will ever use.
 author: Chuck Thomas (@kayagoban) <kayagoban@railjumper.com>
 discussions-to: TBD
 status: Draft
@@ -12,13 +12,19 @@ created: 2026-12-18
 
 ## Abstract
 
-This ERC specifies a smart-contract wallet that limits the lifetime of its ECDSA signing key. The wallet's signing key is valid for exactly one transaction; using the wallet rotates the key. The replacement key is supplied with the transaction, and is provisioned with ether so it can fund its own first transaction. A signature from a previously used key does not authorize anything.
+This ERC specifies a smart-contract wallet whose signing key is a key from
+a committed list — the wallet's *rotation list* — and whose owner retires a
+key by naming the next key in the list and proving its position against a
+Merkle root the wallet was deployed with. A spend is an ordinary call made
+by the current signer; the rotation is a separate, deliberate call. A
+signature from a key that has been left behind does not authorize
+anything.
 
 ## Motivation
 
 ECDSA keys used today remain verifiable indefinitely. Signatures are public, so a key whose private half is recovered at any later time opens every account that ever signed with it. Post-quantum signature schemes (see [ERC-8499](./erc-8499.md)) exist, and are far from free: an EVM-optimized hash-based verification such as SPHINCS- (nicocsgy, ethresear.ch, June 2026) costs on the order of 127,000 gas per signature, against 3,000 gas for the `ecrecover` precompile.
 
-This ERC specifies keys that expire by construction, so rotation does not depend on user action. It is intended for wallets holding classical ECDSA keys over dapp infrastructure that verifies ECDSA.
+This ERC specifies a wallet whose keys are retired by an action the owner takes — the rotation — so that a key recovered after it has been used no longer authorizes anything. It is intended for wallets holding classical ECDSA keys over dapp infrastructure that verifies ECDSA.
 
 The specification assumes no backend, no update path, and no administrator key. Authorization is performed against chain state.
 
@@ -34,58 +40,46 @@ pragma solidity ^0.8.24;
 
 /// @title Rotation-Mandated Wallet
 interface IRotatingWallet {
-    /// @notice Emitted on every rotation, before the external cargo call
-    ///         executes. Takes no arguments: listeners treat a log of this
-    ///         event as "the signing key changed" and read the new state
-    ///         with signer().
+    /// @notice Emitted when a rotation seats the next signer. No arguments:
+    ///         listeners treat a log of this event as "the signing key
+    ///         changed" and read the new state with signer().
     event SignerIsChanged();
-
-    /// @notice Announced after the cargo's external call, with its
-    ///         verdict: true if the spend delivered, false if the call
-    ///         failed. The rotation STILL STANDS either way (see
-    ///         transact); this event is the on-chain record of the
-    ///         cargo's fate. A conformant wallet's own software MUST
-    ///         convey the same fact to the originating caller; this
-    ///         event is the chain's copy of the truth for monitors and
-    ///         indexers. Every transact that reaches the cargo call emits
-    ///         exactly one TransactionIsSuccess.
-    event TransactionIsSuccess(bool success);
 
     /// @notice The signer authorized to use the wallet right now.
     function signer() external view returns (address);
 
-    /// @notice The seat's block height: the block at which the current
-    ///         signer became the signer (the deploy block at birth; the
-    ///         rotation block after a transact). Not a count of rotations.
-    function hdPathIndex() external view returns (uint64);
+    /// @notice Position in the committed list that the current signer holds.
+    ///         The first signer is position 0; each lock advances it by one.
+    function hdPathIndex() external view returns (uint32);
+
+    /// @notice The Merkle root committing to every key the wallet will ever
+    ///         use, in order. Immutable after deployment.
+    function transactionRoot() external view returns (bytes32);
+
+    /// @notice The block height read at deployment. With hdPathIndex it names
+    ///         the signer's derivation lane, m/44'/60'/235711'/blockOrigin'/<index>,
+    ///         so two wallets from one seed cannot share a key. Immutable.
+    function blockOrigin() external view returns (uint32);
 
     /// @notice Ether delivered to each next signer.
     function stipend() external view returns (uint256);
 
-    /// @notice The spending entry point. The rotation is the mission;
-    ///         the spend is its cargo. Ordering is fixed:
-    ///         (1) checks (caller authority, non-self succession);
-    ///         (2) signer = nextSigner, emit SignerIsChanged(),
-    ///             hdPathIndex = block.number — UNCONDITIONALLY;
-    ///         (3) stipend delivered to nextSigner (whole balance if
-    ///             less than the stipend);
-    ///         (4) the cargo call (to, value, data) executes under a
-    ///             capped gas budget (see the epilogue-reserve clause);
-    ///         (5) emit TransactionIsSuccess(cargo call's success).
-    ///         NOTHING after step (2) can revert the demotion: a
-    ///         reentrant call from the callee meets the new signer, a
-    ///         hostile callee cannot starve the announcement, and a
-    ///         failed cargo leaves the value in the wallet — held by
-    ///         the successor, who may retry it. Every attempt consumes
-    ///         one rotation: a key is used whether or not the spend
-    ///         lands. The successor's seat is the rotation block's
-    ///         height — the block clock names it, so no rotation of this
-    ///         wallet (or of any wallet from the same seed) re-seats a
-    ///         key.
-    function transact(address to, uint256 value, bytes calldata data,
-                      address nextSigner) external payable;
+    /// @notice A spend. Only the current signer may call it. The call
+    ///         (to, value, data) is carried out at once; if it reverts the
+    ///         whole transaction reverts and the signer is unchanged.
+    function transact(address to, uint256 value, bytes calldata data)
+        external payable;
 
-    /// @notice Transfer the wallet's entire ETH balance to `to`.
+    /// @notice The rotation. Only the current signer may call it. `nextSigner`
+    ///         MUST be the key at position hdPathIndex + 1 of the committed
+    ///         list, proven by `proof` against transactionRoot. The wallet
+    ///         seats nextSigner, advances hdPathIndex, pays the stipend to
+    ///         nextSigner, and emits SignerIsChanged(). Once seated, the
+    ///         previous signer can no longer spend.
+    function lock(address nextSigner, bytes32[] calldata proof) external payable;
+
+    /// @notice Transfer the wallet's entire ETH balance to `to`. Only the
+    ///         current signer may call it.
     function scrape(address to) external;
 
     /// @notice Set the successor stipend.
@@ -97,63 +91,123 @@ interface IRotatingWallet {
 }
 ```
 
+### The committed list
+
+The wallet is deployed with a Merkle root (`transactionRoot`) committing to
+every key it will ever use, in order. The list is fixed at deployment and
+cannot grow; a wallet that needs more keys is replaced.
+
+- **Leaf.** The leaf for `nextSigner` at position `index` is
+  `keccak256(abi.encodePacked(keccak256(abi.encode(nextSigner)), index))` —
+  the key's double hash with its position appended. The position is in the
+  leaf, so a proof cannot be replayed at another index.
+- **Proof.** The siblings along the path from the leaf to the root, in the
+  Merkle dialect of the tree's builder. `lock` MUST verify the proof
+  against `transactionRoot` for `nextSigner` at `hdPathIndex + 1` and MUST
+  revert if it does not verify.
+- **Index.** `hdPathIndex` starts at 0 and advances by exactly one per
+  `lock`. A wallet MUST NOT accept a key at any other position.
+
 ### Implementations
 
-A plugin or front-end integrates with the wallet through six facts: the signer getter, the index, the event, the spend door, the exit, and the stipend. Nothing else needs to be read.
+A plugin or front-end integrates with the wallet through six facts: the
+signer getter, the index, the event, the spend door, the rotation door, and
+the stipend.
 
-- **Read state.** `signer()` MUST return the key authorized right now; `hdPathIndex()` MUST return the seat's block height — the block at which the current signer became the signer: the deploy block at birth (as named by the deployer), the rotation block after a `transact`. It is not a count of rotations. Both are contract state, and both change only on a rotation.
-- **Watch the rotation.** `transact` MUST emit `SignerIsChanged()` on every key change, with no arguments. Its signature is identical in every implementation, so a plugin's filter is written once: a log of `SignerIsChanged()` means "the key changed; call `signer()` for the new one".
-- **Send.** `transact` MUST revert if `msg.sender != signer()`, and MUST revert if `nextSigner == signer()` (self-succession). It MUST set `signer` to `nextSigner` and set `hdPathIndex` to `block.number` before the external call executes, so a reentrant call from the callee sees the new signer, not the old one. The demotion MUST be unconditional: once the checks pass, no later step of `transact` — stipend delivery, the cargo call, the outcome announcement — may abort, revert, or unwind the rotation. A failed cargo MUST emit `TransactionIsSuccess(false)` and MUST leave the cargo's `value` in the wallet; a successful cargo MUST emit `TransactionIsSuccess(true)`.
-- **Derive the next key.** `nextSigner` MUST be freshly derived by the holder's device: the signer lane's seat is the block height, so the key at the seat `n = hdPathIndex` is the current signer (e.g. HD path `m/44'/60'/235711'/0/<n>`), and a successor's seat becomes the rotation block's height. The contract MUST NOT verify the derivation; authentication is by `msg.sender` alone.
-- **Exit.** `scrape` MUST transfer the wallet's entire ETH balance to `to`.
-- **Stipend.** `stipend()` is the ether handed to each next signer; `setStipend` changes it. See below.
+- **Read state.** `signer()` MUST return the key authorized right now;
+  `hdPathIndex()` MUST return the current signer's position in the list;
+  `transactionRoot()` and `blockOrigin()` are immutable deployment values.
+- **Watch the rotation.** `lock` MUST emit `SignerIsChanged()` on every
+  rotation, with no arguments. Its signature is identical in every
+  implementation, so a plugin's filter is written once: a log of
+  `SignerIsChanged()` means "the key changed; call `signer()` for the new
+  one".
+- **Send.** `transact` MUST revert if `msg.sender != signer()`. It carries
+  out the call `(to, value, data)` and MUST revert if the call fails; a
+  reverted spend leaves the signer unchanged. A spend is NOT a rotation.
+- **Rotate.** `lock` MUST revert if `msg.sender != signer()`. It MUST
+  verify that `nextSigner` sits at `hdPathIndex + 1` in the committed list
+  (by the leaf and proof above) and MUST revert with `BadProof` if it does
+  not. On success it MUST set `signer` to `nextSigner`, set `hdPathIndex`
+  to the new position, deliver the stipend to `nextSigner`, and emit
+  `SignerIsChanged()`.
+- **Derive the next key.** The next signer is derived from the list's
+  lane: the signer lane's family segment is `blockOrigin`, and position
+  `n` is the key at `m/44'/60'/235711'/<blockOrigin>'/<n>` (the reference
+  implementation's convention). The wallet MUST NOT verify the derivation;
+  authentication is by `msg.sender` and the list proof alone.
+- **Exit.** `scrape` MUST revert if `msg.sender != signer()` and MUST
+  transfer the wallet's entire ETH balance to `to`.
+- **Stipend.** `stipend()` is the ether handed to each next signer;
+  `setStipend` changes it (the caller MUST be the current signer). See
+  below.
 
 ### Stipend guidelines
 
-The stipend exists to prevent the rotation from reaching an unfunded state: without delivery the wallet would deadlock after one rotation. Implementations:
+The stipend exists to keep the next signer funded: without delivery the
+successor would have to find ether of its own before it could spend or
+rotate again.
 
-- MUST deliver the stipend to `nextSigner` BEFORE the cargo call executes. The successor is funded no matter what the callee does; the wallet never reaches an unfunded state through a spend.
-- MAY deliver less than the full stipend if the wallet's balance is insufficient (delivering the whole balance, when it is less than the stipend, is the required minimum).
-- SHOULD keep the remaining balance in the wallet. The stipend is working fuel for the current signer, not a distribution: draining the treasury into each successor key would fragment funds across an ever-growing set of keys.
-- A conformant wallet's own software MAY observe `TransactionIsSuccess(false)` events whose proximate cause is wallet balance (cargo `value` plus stipend exceeding the balance at rotation) and MAY suggest to the holder that `setStipend` be increased. The standard requires no diagnostic. Cargo starvation is deliberate design: the money to complete a failed spend is now held by the spend's new owner.
-
-### The epilogue gas reserve
-
-Because nothing after the demotion may revert the demotion, the announcement (one `TransactionIsSuccess(bool)` event) must be affordable no matter what the callee does. A bare external call forwards all remaining gas, and the 63/64 rule (EIP-150) would leave only 1/64 of the original budget for the aftermath — starvation-dependent, not a rule. Therefore:
-
-- `transact` MUST pass the cargo an explicit gas budget: the frame's remaining gas minus a reserve, and the reserve MUST be no less than one and a half times the gas cost of the epilogue's mandated operations under the chain's current schedule. (The mandated epilogue is one `LOG2` event — `TransactionIsSuccess(bool)`: 375 base + 375 for one topic + 8×32 data bytes = 1,006 gas at the time of writing; 1.5× yields 1,509, rounded to 1,510 in the reference implementation. The multiplier is headroom against a future schedule change repricing log operations; the pair "one LOG2, half-again headroom" is the standard's rule, not any year's number.)
-- The reserve is DENIED TO THE CALLEE, never burned by the wallet: EIP-150's cap on forwarded gas can only enlarge the effective reserve beyond the constant, never shrink it below. Even a callee that burns every forwarded unit cannot starve the announcement, on any chain.
-- `transact` MUST degrade to a zero cargo budget rather than revert if the frame arrives with less gas than the reserve (guarded subtraction; a starved outer call must fail forward, not panic).
-
-**Sizing.** The stipend SHOULD be sized to the expected cost of one future `transact` execution, not to the full successor balance. A practical method: estimate the gas consumed by a typical `transact` (the base rotation overhead plus the largest anticipated inner spend), multiply by a conservative gas-price margin, and set `stipend` to that product via `setStipend` when network conditions change. The reference implementation ships a fixed, holder-chosen stipend. Estimating future gas prices on-chain is not attempted: a contract cannot know what gas will cost when the wallet is next used.
+- `lock` MUST deliver the stipend to `nextSigner` before the rotation
+  completes.
+- MAY deliver less than the full stipend if the wallet's balance is
+  insufficient (delivering the whole balance, when it is less than the
+  stipend, is the required minimum).
+- SHOULD keep the remaining balance in the wallet. The stipend is working
+  fuel for the current signer, not a distribution.
+- The stipend SHOULD be sized to the expected cost of one future action
+  (a spend or a rotation): estimate the gas such an action consumes,
+  multiply by a conservative gas-price margin, and set `stipend` to that
+  product via `setStipend` when network conditions change. Estimating
+  future gas prices on-chain is not attempted: a contract cannot know what
+  gas will cost when the wallet is next used.
 
 ## Rationale
 
-- **Possession as authentication.** The wallet authenticates by `msg.sender` alone. A transaction from the signer key is both the signature and the rotation, so key expiry does not depend on a policy the user must remember.
-- **The stipend.** Delivering ether on every rotation prevents the wallet from reaching an unfunded state.
-- **Derivation is unverified.** The wallet does not and cannot check that `nextSigner` belongs to any particular derivation path. The specification fixes only the rotation semantics; key custody conventions are the holder's affair. Publishing a conventional path (as in the SHOULD above) makes wallets mutually recognizable by tooling.
+- **Possession as authentication.** The wallet authenticates by
+  `msg.sender` alone. A transaction from the signer key is the signature;
+  the rotation is a deliberate action by the same key.
+- **Rotation as a separate call.** A spend is an ordinary call and carries
+  no rotation: the owner decides when a key has been used enough to retire,
+  and the wallet stays put while it is in use. This keeps the spend as
+  cheap as the call it makes, and leaves the rotation as the one deliberate
+  act that changes the wallet's constitution.
+- **The list is committed at deployment.** The wallet can only ever hand
+  to keys its deployment committed to, so a key that can be named is a
+  key the holder planned; a recovered key cannot name an arbitrary
+  successor and keep the wallet.
+- **The stipend.** Delivering ether on every rotation keeps the wallet
+  from reaching an unfunded state.
+- **Derivation is unverified.** The wallet does not and cannot check that
+  `nextSigner` belongs to any particular derivation path. The specification
+  fixes the rotation and its proof; key custody conventions are the
+  holder's affair.
 
 ## Backwards Compatibility
 
-This is the first standard for rotation-mandated wallets; there is no prior standard whose behavior it breaks.
-
-Its breakage surface is the *application layer's habits*, and it is bounded. Before this ERC, a dapp could treat `receipt.status` as proof its payment landed — for every wallet, always. Under rotation-first semantics a green receipt records that the ROTATION succeeded; the cargo's fate is announced by `TransactionIsSuccess(bool)` (emitted once per transact, true on delivery, false on failure). A dapp that never learns of this ERC experiences only silence where a success toast once fired — never a false success — and its chain-state reads (balances, orders) self-correct on the next sync. The migration burden on dapps is deliberately zero: conformant wallet SOFTWARE (the extension or front-end that mediates `transact`) owns the duty of reporting cargo failure to the originating caller in the caller's existing channels. A legacy dapp behind a conformant translator sees the world through unchanged eyes. A dapp integrating DIRECTLY with the contract (no mediator) SHOULD read the `TransactionIsSuccess(bool)` event from the receipt it already fetches.
-
-**Explorers and the lost revert reason.** Before this ERC, a failed inner call reverted the transaction: `receipt.status` was `0` and block explorers showed the revert — out of gas, a revert string, `invalid` — beside the transaction. Under rotation-first semantics the transaction SUCCEEDS (`status` 1) and the inner call's failure is flattened to `ok = false`: the receipt carries the one-bit verdict and nothing about the cause. The cause is still on chain in the execution trace (`debug_traceTransaction` reports `out of gas`, `execution reverted` with the revert data, `invalid opcode` on the inner call frame), and the committed calldata names the cargo target and payload. Block explorers and indexers that decode this wallet class SHOULD surface the inner-call failure the way they surface a reverted transaction: when the receipt's `TransactionIsSuccess(bool)` is `false`, parse the trace frame for the cargo call and show its error and revert data. Without that, the reason a spend failed — the case that historically reached the user through the explorer — is unavailable from the receipt alone.
+This is the first standard for rotation-mandated wallets; there is no prior
+standard whose behavior it breaks. Its interface is deliberately plain —
+`signer()`, `hdPathIndex()`, `transact(to, value, data)`, `lock(nextSigner,
+proof)`, `scrape(to)`, `setStipend(newStipend)`, `SignerIsChanged()` — so
+tooling that already reads a wallet's signer and makes calls has little new
+to learn: a wallet is a fundable contract account whose signer can be
+swapped by a proof-gated call.
 
 ## Reference Implementation
 
-A reference implementation accompanies this ERC in the companion repository ([github.com/kayagoban/succession-contracts](https://github.com/kayagoban/succession-contracts)), which can be cloned and built with [Foundry](https://getfoundry.sh): `forge test` runs the full test suite covering the normative clauses of this specification (rotation-first semantics, unconditional demotion under a failing cargo, stipend-before-cargo delivery, the epilogue gas reserve under gas-burning and clamped-budget callees, calldata integrity through the capped call, and the independent-baseline differential equivalence). The core of the reference implementation is `SerialWallet.sol`, deployable alone as a wallet.
+A reference implementation accompanies this ERC in the companion repository ([github.com/kayagoban/succession-contracts](https://github.com/kayagoban/succession-contracts)), which can be cloned and built with [Foundry](https://getfoundry.sh): `forge test` runs the full test suite covering the normative clauses of this specification (the committed-list proof, the position binding of the leaf, the rotation and its stipend, the spend path and its revert, the scrape and the stipend setter). The core of the reference implementation is `SerialWallet.sol`, deployable alone as a wallet.
 
 The same repository provides `SuccessionWallet.sol`, which composes this ERC with [the companion block-clock ERC](./erc-XXX-blockclock-signature-schedule.md) (the block-clock signature schedule) at one address. The composed implementation demonstrates that message-signing authority and spending authority are independent compartments; neither specification requires the other.
 
 ## Security Considerations
 
-**Mortality, not hardness.** This scheme does not resist key recovery; it expires the recovered key's usefulness. The threat it exists for is not only the quantum computer. A mathematical advance that recovers secp256k1 keys is a recovery means of the same kind, and the rotation answers it the same way. Long-lived secret keys are replaced by a queue of short-lived ones. An adversary who recovers a spent key finds the wallet has moved to its successor. Recovery of the phrase or root material backing the whole key queue remains fatal, as with any HD wallet.
+**Mortality, not hardness.** This scheme does not resist key recovery; it retires a recovered key by moving the wallet to a successor on the list. The threat it exists for is not only the quantum computer. A mathematical advance that recovers secp256k1 keys is a recovery means of the same kind, and the rotation answers it the same way. Long-lived secret keys are replaced by a queue of keys whose successor is fixed at deployment. Recovery of the phrase or root material backing the whole key queue remains fatal, as with any HD wallet.
 
-**Succession correctness.** Demotion of the previous key MUST precede the external call, and MUST survive every outcome of it: the demotion is the transaction's purpose, the spend is its cargo. A wallet that pays first and rotates later can be re-entered by the still-authorized key during the call; a wallet whose demotion can be unwound by a failing cargo grants the callee authority over the wallet's constitution.
+**Rotation is the deliberate act.** A spend does not rotate, by design: the current signer stays in charge until it calls `lock`. An attacker who recovers a spent key finds the wallet still in the key's hands if the owner has not rotated; rotation is the owner's move and cannot be done by the attacker (it requires the signer key and the proof). Wallet software SHOULD prompt for a rotation when the key has been used.
 
-**The receipt-status asymmetry.** Because a failed cargo does not revert the transaction, `receipt.status` no longer implies the spend delivered. A dapp that reports success from the status bit alone will under-report (show nothing where a success toast was earned) — it will not mis-report. The cargo's verdict is read from `TransactionIsSuccess(bool)`: every `transact` that reaches the cargo call emits exactly one such event, so `true` is positive proof of delivery and `false` is proof it did not deliver. Wallet software that mediates the wallet MUST convey cargo failure to the originating caller; the `TransactionIsSuccess` event is the chain's copy of the truth for monitors and indexers. Integration guides SHOULD state: for this wallet class, the `TransactionIsSuccess` event is the  verdict of execution.
+**The list bound.** A conformant wallet can only hand to a key of its committed list, at the next position and no other. A proof for a wrong position, or for a key not in the list, MUST revert.
+
+**The receipt-status difference from a call-only wallet.** A `transact` that fails reverts the whole transaction, so `receipt.status` is 0; a `lock` that succeeds emits `SignerIsChanged()`. The `TransactionIsSuccess(bool)` event of earlier drafts is not part of this design: a spend's outcome is the transaction's own status.
 
 **ERC-20 and other tokens.** `scrape` moves ETH only; token drainage, if offered, is an implementation extension.
 
