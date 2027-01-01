@@ -12,21 +12,14 @@ created: 2026-12-18
 
 ## Abstract
 
-This ERC specifies a smart-contract wallet whose signing key is a key from
-a committed list — the wallet's *rotation list* — and whose owner retires a
-key by naming the next key in the list and proving its position against a
-Merkle root the wallet was deployed with. A spend is an ordinary call made
-by the current signer; the rotation is a separate, deliberate call. A
-signature from a key that has been left behind does not authorize
-anything.
+This ERC specifies a smart-contract wallet that allows the user to swap the signing key at will.  Transactions are entirely ordinary and have no special features.  When the user decides to "lock" the wallet, the wallet updates the signing key with a cold, never-spent-from EOA and issues a stipend of eth to use for gas fees.  Although the call to lock the wallet includes the next signing address, the address must be validated against a
+Merkle root the wallet was deployed with. 
 
 ## Motivation
 
-ECDSA keys used today remain verifiable indefinitely. Signatures are public, so a key whose private half is recovered at any later time opens every account that ever signed with it. Post-quantum signature schemes (see [ERC-8499](./erc-8499.md)) exist, and are far from free: an EVM-optimized hash-based verification such as SPHINCS- (nicocsgy, ethresear.ch, June 2026) costs on the order of 127,000 gas per signature, against 3,000 gas for the `ecrecover` precompile.
-
 This ERC specifies a wallet whose keys are retired by an action the owner takes — the rotation — so that a key recovered after it has been used no longer authorizes anything. It is intended for wallets holding classical ECDSA keys over dapp infrastructure that verifies ECDSA.
 
-The specification assumes no backend, no update path, and no administrator key. Authorization is performed against chain state.
+The design was informed by the "bursty" nature of user behavior.  The transactions are cheap, and the locking action can be performed when the user is finished.
 
 ## Specification
 
@@ -164,18 +157,9 @@ rotate again.
 
 ## Rationale
 
-- **Possession as authentication.** The wallet authenticates by
-  `msg.sender` alone. A transaction from the signer key is the signature;
-  the rotation is a deliberate action by the same key.
+- **The signer list is committed at deployment.** Although the call to rotate the wallet specifies the next signer, it is not accepted without question.  This prevents bad actors sneaking a wallet theft into uninspected transaction args.
 - **Rotation as a separate call.** A spend is an ordinary call and carries
-  no rotation: the owner decides when a key has been used enough to retire,
-  and the wallet stays put while it is in use. This keeps the spend as
-  cheap as the call it makes, and leaves the rotation as the one deliberate
-  act that changes the wallet's constitution.
-- **The list is committed at deployment.** The wallet can only ever hand
-  to keys its deployment committed to, so a key that can be named is a
-  key the holder planned; a recovered key cannot name an arbitrary
-  successor and keep the wallet.
+  no rotation: the owner decides when a key has been in the wild long enough to justfy retirement.  This keeps the spend cheap.
 - **The stipend.** Delivering ether on every rotation keeps the wallet
   from reaching an unfunded state.
 - **Derivation is unverified.** The wallet does not and cannot check that
@@ -185,8 +169,7 @@ rotate again.
 
 ## Backwards Compatibility
 
-This is the first standard for rotation-mandated wallets; there is no prior
-standard whose behavior it breaks. Its interface is deliberately plain —
+There is no prior standard whose behavior breaks. Its interface is deliberately plain —
 `signer()`, `hdPathIndex()`, `transact(to, value, data)`, `lock(nextSigner,
 proof)`, `scrape(to)`, `setStipend(newStipend)`, `SignerIsChanged()` — so
 tooling that already reads a wallet's signer and makes calls has little new
